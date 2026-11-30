@@ -1,0 +1,3 @@
+# bit_length and wnaf, in common/u256.h, serve the scalar multiplications (bn254/g1.c, the KZG
+# check), not modexp: they are proved with those, whose digit and scalar bounds they need.
+-wp-skip-fct bit_length,wnaf

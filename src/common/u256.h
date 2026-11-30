@@ -27,8 +27,27 @@ typedef struct
     uint64_t y[4];
 } sp1_point;
 
-#ifdef SP1_HOST_TEST
+/*@ predicate u256_nonzero(uint64_t *a) = a[0] != 0 || a[1] != 0 || a[2] != 0 || a[3] != 0;
+    predicate u256_eq(uint64_t *a, uint64_t *b) = a[0] == b[0] && a[1] == b[1] && a[2] == b[2] && a[3] == b[3];
+    predicate u256_sep(uint64_t *r, uint64_t *a) = r == a || \separated(r + (0..3), a + (0..3));
 
+
+    lemma u64_xor_zero: \forall uint64_t x, y; (x ^ y) == 0 <==> x == y;
+*/
+
+/* Frama-C (verify/) sees the precompiles as declarations, as the host build does: their contracts
+ * state what the precompile reads and writes and what it accepts. */
+#if defined(SP1_HOST_TEST) || defined(__FRAMAC__)
+
+/* The operand is read before x is written, so x may be the operand's multiplier (modexp's
+ * square). A zero modulus stands for 2^256 (SP1's uint256 AIR), so the contract does not exclude it,
+ * though tests/common/sp1_emu.h rejects it. */
+/*@ requires \valid(x + (0..3)) && \valid_read(operand);
+    requires x == &operand->y[0] || \separated(x + (0..3), operand);
+    terminates \true;
+    assigns x[0..3] \from x[0..3], operand->y[0..3], operand->m[0..3];
+    exits \false;
+*/
 void sp1_uint256_mulmod(uint64_t x[4], const mulmod_operand *operand);
 void sp1_syscall(uint64_t id, void *x, const void *y);
 
@@ -58,6 +77,13 @@ static inline void sp1_uint256_mulmod(uint64_t x[4], const mulmod_operand *opera
 
 #endif
 
+/*@ requires \valid(r + (0..3)) && \valid_read(a + (0..3)) && u256_sep(r, (uint64_t *)a);
+    terminates \true;
+    assigns r[0..3] \from a[0..3];
+    ensures u256_eq(r, \old((uint64_t *)a));
+    ensures \forall integer i; 0 <= i < 4 ==> r[i] == \old(a[i]);
+    exits \false;
+*/
 static inline void copy4(uint64_t r[4], const uint64_t a[4])
 {
     r[0] = a[0];
@@ -66,24 +92,52 @@ static inline void copy4(uint64_t r[4], const uint64_t a[4])
     r[3] = a[3];
 }
 
+/*@ requires \valid(r + (0..3));
+    terminates \true;
+    assigns r[0..3] \from v;
+    ensures r[0] == v && r[1] == 0 && r[2] == 0 && r[3] == 0;
+    exits \false;
+*/
 static inline void set_small(uint64_t r[4], uint64_t v)
 {
     r[0] = v;
     r[1] = r[2] = r[3] = 0;
 }
 
+/*@ requires \valid_read(a + (0..3));
+    terminates \true;
+    assigns \nothing;
+    ensures \result != 0 <==> !u256_nonzero((uint64_t *)a);
+    exits \false;
+*/
 static inline int is_zero(const uint64_t a[4])
 {
     return (a[0] | a[1] | a[2] | a[3]) == 0;
 }
 
+/*@ requires \valid_read(a + (0..3)) && \valid_read(b + (0..3));
+    terminates \true;
+    assigns \nothing;
+    ensures \result != 0 <==> u256_eq((uint64_t *)a, (uint64_t *)b);
+    exits \false;
+*/
 static inline int equal(const uint64_t a[4], const uint64_t b[4])
 {
     return ((a[0] ^ b[0]) | (a[1] ^ b[1]) | (a[2] ^ b[2]) | (a[3] ^ b[3])) == 0;
 }
 
+/*@ requires \valid_read(a + (0..3)) && \valid_read(b + (0..3));
+    terminates \true;
+    assigns \nothing;
+    ensures \result == 0 || \result == 1;
+    exits \false;
+*/
 static inline int less_than(const uint64_t a[4], const uint64_t b[4])
 {
+    /*@ loop invariant -1 <= i <= 3;
+        loop assigns i;
+        loop variant i;
+    */
     for (int i = 3; i >= 0; i--)
     {
         if (a[i] != b[i])
@@ -93,9 +147,20 @@ static inline int less_than(const uint64_t a[4], const uint64_t b[4])
 }
 
 /* r = a + b, returning the carry out. */
+/*@ requires \valid(r + (0..3)) && \valid_read(a + (0..3)) && \valid_read(b + (0..3));
+    requires u256_sep(r, (uint64_t *)a) && u256_sep(r, (uint64_t *)b);
+    terminates \true;
+    assigns r[0..3] \from a[0..3], b[0..3];
+    ensures \result <= 1;
+    exits \false;
+*/
 static inline uint64_t add_carry(uint64_t r[4], const uint64_t a[4], const uint64_t b[4])
 {
     uint64_t carry = 0;
+    /*@ loop invariant 0 <= i <= 4 && carry <= 1;
+        loop assigns i, carry, r[0..3];
+        loop variant 4 - i;
+    */
     for (int i = 0; i < 4; i++)
     {
         uint64_t s = a[i] + carry;
@@ -107,9 +172,20 @@ static inline uint64_t add_carry(uint64_t r[4], const uint64_t a[4], const uint6
 }
 
 /* r = a - b, returning the borrow out. */
+/*@ requires \valid(r + (0..3)) && \valid_read(a + (0..3)) && \valid_read(b + (0..3));
+    requires u256_sep(r, (uint64_t *)a) && u256_sep(r, (uint64_t *)b);
+    terminates \true;
+    assigns r[0..3] \from a[0..3], b[0..3];
+    ensures \result <= 1;
+    exits \false;
+*/
 static inline uint64_t sub_borrow(uint64_t r[4], const uint64_t a[4], const uint64_t b[4])
 {
     uint64_t borrow = 0;
+    /*@ loop invariant 0 <= i <= 4 && borrow <= 1;
+        loop assigns i, borrow, r[0..3];
+        loop variant 4 - i;
+    */
     for (int i = 0; i < 4; i++)
     {
         uint64_t d = a[i] - b[i];
@@ -121,6 +197,13 @@ static inline uint64_t sub_borrow(uint64_t r[4], const uint64_t a[4], const uint
 }
 
 /* r = a + b mod m, for a, b < m. */
+/*@ requires \valid(r + (0..3)) && \valid_read(a + (0..3)) && \valid_read(b + (0..3));
+    requires \valid_read(m + (0..3));
+    requires u256_sep(r, (uint64_t *)a) && u256_sep(r, (uint64_t *)b) && \separated(r + (0..3), m + (0..3));
+    terminates \true;
+    assigns r[0..3] \from a[0..3], b[0..3], m[0..3];
+    exits \false;
+*/
 static inline void add_mod(uint64_t r[4], const uint64_t a[4], const uint64_t b[4], const uint64_t m[4])
 {
     if (add_carry(r, a, b) || !less_than(r, m))
@@ -128,6 +211,13 @@ static inline void add_mod(uint64_t r[4], const uint64_t a[4], const uint64_t b[
 }
 
 /* r = a * b mod m, through the UINT256_MUL precompile. */
+/*@ requires \valid(r + (0..3)) && \valid_read(a + (0..3)) && \valid_read(b + (0..3));
+    requires \valid_read(m + (0..3));
+    requires u256_sep(r, (uint64_t *)a) && \separated(r + (0..3), b + (0..3), m + (0..3));
+    terminates \true;
+    assigns r[0..3] \from a[0..3], b[0..3], m[0..3];
+    exits \false;
+*/
 static inline void mul_mod(uint64_t r[4], const uint64_t a[4], const uint64_t b[4], const uint64_t m[4])
 {
     mulmod_operand operand;
@@ -138,18 +228,38 @@ static inline void mul_mod(uint64_t r[4], const uint64_t a[4], const uint64_t b[
 }
 
 /* r = the big-endian integer in b[0..len), len <= 32. */
+/*@ requires len <= 32 && \valid(r + (0..3)) && \valid_read(b + (0 .. len - 1));
+    requires \separated(r + (0..3), b + (0 .. len - 1));
+    terminates \true;
+    assigns r[0..3] \from b[0 .. len - 1], len;
+    exits \false;
+*/
 static inline void load_be_n(uint64_t r[4], const uint8_t *b, size_t len)
 {
     set_small(r, 0);
+    /*@ loop invariant 0 <= i <= len;
+        loop assigns i, r[0..3];
+        loop variant len - i;
+    */
     for (size_t i = 0; i < len; i++)
     {
         size_t bit = 8 * (len - 1 - i);
+        //@ assert bit <= 248;
         r[bit >> 6] |= (uint64_t)b[i] << (bit & 63);
     }
 }
 
+/*@ requires \valid(r + (0..3)) && \valid_read(b + (0..31)) && \separated(r + (0..3), b + (0..31));
+    terminates \true;
+    assigns r[0..3] \from b[0..31];
+    exits \false;
+*/
 static inline void load_be(uint64_t r[4], const uint8_t *b)
 {
+    /*@ loop invariant 0 <= i <= 4;
+        loop assigns i, r[0..3];
+        loop variant 4 - i;
+    */
     for (int i = 0; i < 4; i++)
     {
         const uint8_t *w = b + 8 * (3 - i);
@@ -160,20 +270,44 @@ static inline void load_be(uint64_t r[4], const uint8_t *b)
 }
 
 /* Writes the low len bytes of a, big-endian, to b[0..len), len <= 32. */
+/*@ requires len <= 32 && \valid(b + (0 .. len - 1)) && \valid_read(a + (0..3));
+    requires \separated(b + (0 .. len - 1), a + (0..3));
+    terminates \true;
+    assigns b[0 .. len - 1] \from a[0..3], len;
+    exits \false;
+*/
 static inline void store_be_n(uint8_t *b, const uint64_t a[4], size_t len)
 {
+    /*@ loop invariant 0 <= i <= len;
+        loop assigns i, b[0 .. len - 1];
+        loop variant len - i;
+    */
     for (size_t i = 0; i < len; i++)
     {
         size_t bit = 8 * (len - 1 - i);
+        //@ assert bit <= 248;
         b[i] = (uint8_t)(a[bit >> 6] >> (bit & 63));
     }
 }
 
+/*@ requires \valid(b + (0..31)) && \valid_read(a + (0..3)) && \separated(b + (0..31), a + (0..3));
+    terminates \true;
+    assigns b[0..31] \from a[0..3];
+    exits \false;
+*/
 static inline void store_be(uint8_t *b, const uint64_t a[4])
 {
+    /*@ loop invariant 0 <= i <= 4;
+        loop assigns i, b[0..31];
+        loop variant 4 - i;
+    */
     for (int i = 0; i < 4; i++)
     {
         uint8_t *w = b + 8 * (3 - i);
+        /*@ loop invariant 0 <= j <= 8;
+            loop assigns j, w[0..7];
+            loop variant 8 - j;
+        */
         for (int j = 0; j < 8; j++)
             w[j] = (uint8_t)(a[i] >> (56 - 8 * j));
     }
@@ -181,14 +315,29 @@ static inline void store_be(uint8_t *b, const uint64_t a[4])
 
 /* RV64IM has no count-leading-zeros instruction, and the freestanding
  * archive has no libgcc to supply __clzdi2. */
+/*@ requires \valid_read(a + (0..3));
+    terminates \true;
+    assigns \nothing;
+    ensures 0 <= \result <= 256;
+    exits \false;
+*/
 static inline int bit_length(const uint64_t a[4])
 {
+    /*@ loop invariant -1 <= i <= 3;
+        loop assigns i;
+        loop variant i;
+    */
     for (int i = 3; i >= 0; i--)
     {
         uint64_t v = a[i];
         if (v == 0)
             continue;
         int bits = 64 * i + 1;
+        /*@ loop invariant shift == 32 || shift == 16 || shift == 8 || shift == 4 || shift == 2 || shift == 1 || shift == 0;
+            loop invariant 64 * i + 1 <= bits <= 64 * i + 1 + (shift == 0 ? 63 : 64 - 2 * shift);
+            loop assigns shift, v, bits;
+            loop variant shift;
+        */
         for (int shift = 32; shift > 0; shift >>= 1)
         {
             if (v >> shift)
@@ -205,10 +354,21 @@ static inline int bit_length(const uint64_t a[4])
 /* Writes the width-w NAF of s into digits[stride * i] for i < len: odd digits
  * in (-2^(w-1), 2^(w-1)), at least w - 1 zeros between two of them. len must
  * exceed the bit length of s for the last carry to land inside it. */
+/*@ requires 2 <= w <= 8 && (stride == 1 || stride == 2) && 0 <= len <= 257;
+    requires \valid_read(s + (0..4)) && \valid(digits + (0 .. stride * (len - 1)));
+    requires \separated(digits + (0 .. stride * (len - 1)), s + (0..4));
+    terminates \true;
+    assigns digits[0 .. stride * (len - 1)] \from s[0..4], w, len, stride;
+    exits \false;
+*/
 static inline void wnaf(int8_t *digits, int stride, const uint64_t s[5], int w, int len)
 {
     int bit = 0;
     uint32_t carry = 0;
+    /*@ loop invariant 0 <= bit <= len && carry <= 1;
+        loop assigns bit, carry, digits[0 .. stride * (len - 1)];
+        loop variant len - bit;
+    */
     while (bit < len)
     {
         if (((s[bit >> 6] >> (bit & 63)) & 1) == carry)
