@@ -121,6 +121,29 @@ jobs:
             output/sp1.bflat.manifest
           if-no-files-found: error
 
+  verify:
+    # The ACSL contracts of the sources in verify/files.txt, proved with
+    # Frama-C WP for the rv64im/lp64 target (README, Verification).
+    name: Verify (Frama-C WP)
+    runs-on: ubuntu-24.04
+    env:
+      # Frama-C 30.0, with Alt-Ergo, by digest.
+      FRAMAC_IMAGE: framac/frama-c:30.0@sha256:698cad28aecfdf82a3c52f65be1a12da31cb7496adf4f7b2115b40c20bf1f7b3
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Pull Frama-C image
+        run: docker pull "$FRAMAC_IMAGE"
+
+      # Every function of the files in verify/files.txt has a contract.
+      - name: ACSL contracts
+        run: docker run --rm -v "$PWD":/w -w /w "$FRAMAC_IMAGE" python3 verify/check_acsl.py
+
+      # WP proves every goal.
+      - name: WP proof
+        run: docker run --rm -v "$PWD":/w -w /w "$FRAMAC_IMAGE" verify/run_wp.sh
+
   platform-tests:
     # platform/entry.S, the bflat entry point of the guest: _start for the
     # SP1 entry (with and without the bindings library), and the

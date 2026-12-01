@@ -140,6 +140,44 @@ Complete. Every symbol `Nethermind.Zkvm.Abstractions` imports is present:
 `zkvm_bls12_map_fp_to_g1`, `zkvm_bls12_map_fp2_to_g2`, `zkvm_kzg_point_eval`,
 `read_input`, `write_output`.
 
+## Verification
+
+The sources in `verify/files.txt` carry ACSL contracts, which Frama-C checks
+for the rv64im/lp64 target of `build/build.sh` (`verify/machdep_rv64.yaml`):
+
+| Script | What it proves |
+|--------|----------------|
+| `verify/check_acsl.py` | Every file parses under Frama-C, and every function it defines, the static inline ones of `common/u256.h` included, has a contract |
+| `verify/run_wp.sh` | WP with RTE guards proves every goal of every file: the contracts, the loop invariants and variants, and the absence of out-of-bounds accesses, signed overflows, bad shifts and other undefined behaviour |
+
+The file is `modexp/modexp`, with the helpers of `common/u256.h` it uses.
+
+Frama-C sees each SP1 precompile as a declaration, as the host build of the
+tests does, and its contract states what the precompile reads and writes.
+The proofs assume that contract. In the contract of UINT256_MUL, x is
+either the operand's multiplier (modexp's `square`) or apart from the
+operand. A zero modulus is not excluded: SP1
+reads it as 2^256, though `tests/common/sp1_emu.h` rejects it.
+
+`zkvm_modexp` asks for an output that does not overlap the modulus, the base
+or the exponent: it zeroes the output before it reads them.
+
+A file can give WP more options in `verify/<name>.opts`, with the reason:
+`modexp.opts` skips `bit_length` and `wnaf`, which serve the scalar
+multiplications and are proved with them.
+
+Not proved: the precompiles themselves, that their operands are 8-byte
+aligned, which the contract cannot state, and the SDK's `zkvm_modexp` for
+moduli over 256 bits, whose contract only states the memory it touches.
+
+The Verify job of CI runs both scripts in the `framac/frama-c:30.0` image.
+Locally:
+
+```bash
+docker run --rm -v "$PWD":/w -w /w framac/frama-c:30.0 \
+    sh -c 'python3 verify/check_acsl.py && verify/run_wp.sh'
+```
+
 ## Constraints
 
 **Syscall ids are version-specific.** The shims in `src/sp1_syscalls` are taken
