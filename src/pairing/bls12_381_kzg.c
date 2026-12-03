@@ -196,25 +196,36 @@ int zkvm_kzg_point_eval(const uint8_t *commitment, const uint8_t *z, const uint8
     *verified = false;
 
     uint64_t zs[5], ys[5];
-    g1_affine c, pi;
+    /* Zeros until decompressed: no analysis follows that they are read only where decompress gave 1. */
+    g1_affine c = {0}, pi = {0};
     if (!load_scalar(zs, z) || !load_scalar(ys, y))
         return ZKVM_EOK;
     int has_c = decompress(&c, commitment);
     int has_pi = decompress(&pi, proof);
     if (has_c < 0 || has_pi < 0)
         return ZKVM_EOK;
+    /* For Eva: with a proof point and without, so that the proof's table is read only where it was built. */
+    /*@ split has_pi; */
 
     /* A = C - [y]G1 + [z]proof, one shared doubling chain over both scalars. */
     g1_affine pi_table[TABLE_ENTRIES];
     if (has_pi)
         odd_multiples(pi_table, &pi);
+    else
+    {
+        /* Never read, as all the proof's digits are 0; whole, as no analysis relates the two. */
+        for (int i = 0; i < TABLE_ENTRIES; i++)
+            pi_table[i] = pi;
+    }
     int length = bit_length(ys);
     int bits = has_pi ? bit_length(zs) : 0;
     if (bits > length)
         length = bits;
     length++;
+    /* All of them zero: a reader past length reads none, but no analysis relates the two. */
     int8_t digits[2 * MAX_DIGITS];
-    for (int i = 0; i < 2 * length; i++)
+    /*@ loop unroll 2 * MAX_DIGITS; */
+    for (int i = 0; i < 2 * MAX_DIGITS; i++)
         digits[i] = 0;
     wnaf(digits, 2, ys, WINDOW, length);
     if (has_pi)

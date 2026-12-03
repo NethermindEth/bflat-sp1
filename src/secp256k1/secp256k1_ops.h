@@ -39,6 +39,18 @@ extern bool syscall_enter_unconstrained(void);
 extern void syscall_exit_unconstrained(void);
 extern void syscall_write(uint32_t fd, const uint8_t *buf, size_t len);
 
+#ifdef __FRAMAC__
+/* For Frama-C, which sees no asm: x op= y on operands of n bytes, the size of what x points to, with no y for a
+ * doubling. What a point addition accepts beyond its memory (distinct x coordinates) is not stated. */
+/*@ requires \valid((char *)x + (0 .. n - 1));
+    requires y == \null || \valid_read((char *)y + (0 .. n - 1));
+    terminates \true;
+    assigns ((char *)x)[0 .. n - 1] \from ((char *)x)[0 .. n - 1], id;
+    ensures \initialized((char *)x + (0 .. n - 1));
+    exits \false; */
+void sp1_precompile(uint64_t id, void *x, const void *y, size_t n);
+#define sp1_ecall(id, x, y) sp1_precompile((id), (void *)(x), (y), sizeof(*(x)))
+#else
 static inline void sp1_ecall(uint64_t id, const void *a, const void *b)
 {
     register uint64_t t0 __asm__("t0") = id;
@@ -46,6 +58,7 @@ static inline void sp1_ecall(uint64_t id, const void *a, const void *b)
     register const void *a1 __asm__("a1") = b;
     __asm__ volatile("ecall" : "+r"(t0) : "r"(a0), "r"(a1) : "memory");
 }
+#endif
 
 /* p += q. p and q must be distinct points with distinct x coordinates. */
 static inline void sp1_secp256k1_add(secp256k1_point *p, const secp256k1_point *q)
@@ -60,10 +73,21 @@ static inline void sp1_secp256k1_double(secp256k1_point *p)
 }
 
 /* x = x * operand->y mod operand->m. */
+#ifdef __FRAMAC__
+/* The operand is read before x is written, so x may be the operand's multiplier. */
+/*@ requires \valid(x + (0..3)) && \valid_read(operand);
+    requires x == &operand->y[0] || \separated(x + (0..3), operand);
+    terminates \true;
+    assigns x[0..3] \from x[0..3], operand->y[0..3], operand->m[0..3];
+    ensures \initialized(x + (0..3));
+    exits \false; */
+void sp1_uint256_mulmod(uint64_t x[4], const mulmod_operand *operand);
+#else
 static inline void sp1_uint256_mulmod(uint64_t x[4], const mulmod_operand *operand)
 {
     sp1_ecall(SP1_UINT256_MUL, x, operand);
 }
+#endif
 
 static void put_be32(uint8_t *b, const uint64_t a[4])
 {
@@ -77,7 +101,11 @@ static void put_be32(uint8_t *b, const uint64_t a[4])
 static int read_be32(uint64_t r[4], sp1_read_vec_result v)
 {
     if (v.ptr == NULL || v.len != 32)
+    {
+        /* r is written either way: no analysis follows that callers read it only on 1. */
+        r[0] = r[1] = r[2] = r[3] = 0;
         return 0;
+    }
     for (int i = 0; i < 4; i++)
     {
         uint64_t w = 0;
@@ -129,7 +157,11 @@ static int secp256k1_hint_sqrt(uint64_t r[4], int *is_square, const uint64_t a[4
     sp1_read_vec_result status = read_vec_raw();
     sp1_read_vec_result root = read_vec_raw();
     if (status.ptr == NULL || status.len != 1 || status.ptr[0] > 1)
+    {
+        /* r is written either way, as by read_be32. */
+        r[0] = r[1] = r[2] = r[3] = 0;
         return 0;
+    }
     *is_square = status.ptr[0];
     return read_be32(r, root);
 }

@@ -149,6 +149,7 @@ for the rv64im/lp64 target of `build/build.sh` (`verify/machdep_rv64.yaml`):
 |--------|----------------|
 | `verify/check_acsl.py` | Every file parses under Frama-C, and every function it defines, the static inline ones of `common/u256.h` included, has a contract |
 | `verify/run_wp.sh` | WP with RTE guards proves every goal of every file: the contracts, the loop invariants and variants, and the absence of out-of-bounds accesses, signed overflows, bad shifts and other undefined behaviour |
+| `verify/run_eva.sh` | Eva runs the harnesses of `verify/eva/` with no alarm, reaching every statement, for the elliptic-curve accelerators |
 
 The file is `modexp/modexp`, with the helpers of `common/u256.h` it uses.
 
@@ -166,16 +167,33 @@ A file can give WP more options in `verify/<name>.opts`, with the reason:
 `modexp.opts` skips `bit_length` and `wnaf`, which serve the scalar
 multiplications and are proved with them.
 
-Not proved: the precompiles themselves, that their operands are 8-byte
+The elliptic-curve accelerators (`bn254/g1.c`, `secp256k1/ecrecover.c`,
+`pairing/bn254_pairing.c`, `pairing/bls12_381_kzg.c`) have Eva harnesses
+instead (`verify/eva/`): every entry point on any input bytes, with null
+pointers where the entry point refuses them, up to three pairs for the
+pairing, and for ecrecover any answers of the host's hooks, called any
+number of times in a row. No analysis may report an alarm, which includes a
+precompile called on memory its contract does not allow, and together they
+must reach every statement but the lines of `verify/eva/<harness>.unreached`,
+each with its reason (helpers a source does not call, the full batch of the
+Miller loop that only nine pairs reach). Frama-C has no 128-bit integers: the
+64-bit product of `mul_shift_320` and `mul_shift_384` is a call returning
+any limbs there (`mul_add_wide`), which over-approximates it. The contracts
+of `bit_length` and `wnaf` in `common/u256.h` are not proved; Eva covers the
+calls of them.
+
+Not proved: the precompiles themselves, what they accept beyond their memory
+(distinct x coordinates for an addition of points, canonical field
+elements), that their operands are 8-byte
 aligned, which the contract cannot state, and the SDK's `zkvm_modexp` for
 moduli over 256 bits, whose contract only states the memory it touches.
 
-The Verify job of CI runs both scripts in the `framac/frama-c:30.0` image.
-Locally:
+The Verify job of CI runs the three scripts in the `framac/frama-c:30.0`
+image. Locally:
 
 ```bash
 docker run --rm -v "$PWD":/w -w /w framac/frama-c:30.0 \
-    sh -c 'python3 verify/check_acsl.py && verify/run_wp.sh'
+    sh -c 'python3 verify/check_acsl.py && verify/run_wp.sh && verify/run_eva.sh'
 ```
 
 ## Constraints

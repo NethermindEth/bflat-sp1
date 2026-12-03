@@ -1,0 +1,29 @@
+# The places of the sources that no entry point of verify/eva/kzg.c reaches, as "<file>: <the line, trimmed>" or
+# "<file>: function <name>"; each group says why. verify/run_eva.sh fails on any other place no entry point reaches.
+
+# The helpers of common/u256.h this source does not call: WP proves them with modexp, but for bit_length and wnaf,
+# which Eva covers with the sources that call them.
+src/common/u256.h: function add_carry
+src/common/u256.h: function add_mod
+src/common/u256.h: function copy4
+src/common/u256.h: function equal
+src/common/u256.h: function is_zero
+src/common/u256.h: function load_be_n
+src/common/u256.h: function mul_mod
+src/common/u256.h: function set_small
+src/common/u256.h: function store_be
+src/common/u256.h: function store_be_n
+src/common/u256.h: function sub_borrow
+
+# The helpers of pairing/tower.h this source does not call.
+src/pairing/tower.h: function fp_store
+
+# fp_op and fp_neg for a result that is the second operand alone, or the operand of a negation: no call of this
+# source makes one; tower.h serves both curves.
+src/pairing/tower.h: function fp_op
+
+# Not called on BLS12-381.
+src/pairing/tower.h: function fp2_is_zero
+
+# A negative digit of the curve parameter: BLS12-381's has none.
+src/pairing/tower.h: fp12_mul(&acc, &acc, &inv);

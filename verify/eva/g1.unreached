@@ -1,0 +1,8 @@
+# The places of the sources that no entry point of verify/eva/g1.c reaches, as "<file>: <the line, trimmed>" or
+# "<file>: function <name>"; each group says why. verify/run_eva.sh fails on any other place no entry point reaches.
+
+# The helpers of common/u256.h this source does not call: WP proves them with modexp, but for bit_length and wnaf,
+# which Eva covers with the sources that call them.
+src/common/u256.h: function load_be_n
+src/common/u256.h: function set_small
+src/common/u256.h: function store_be_n

@@ -52,6 +52,7 @@ typedef struct
 
 #define WINDOW_R 5
 #define R_ENTRIES (1 << (WINDOW_R - 2))
+#define G_ENTRIES (1 << (SECP256K1_WINDOW_G - 2))
 /* Scalars are at most 256 bits; one more position absorbs the final wNAF
  * carry. */
 #define MAX_DIGITS 257
@@ -254,6 +255,23 @@ static int decompress(secp256k1_point *r, int odd)
     return 1;
 }
 
+/* a*b + c + d as two limbs: the low one returned, the high one to *hi; it cannot overflow 128 bits. */
+#ifdef __FRAMAC__
+/* Frama-C has no 128-bit integers: any limbs, which over-approximates arithmetic on unsigned integers with no
+ * undefined behaviour and no memory access of its own. */
+/*@ requires \valid(hi);
+    assigns *hi \from a, b, c, d;
+    assigns \result \from a, b, c, d; */
+uint64_t mul_add_wide(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t *hi);
+#else
+static inline uint64_t mul_add_wide(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t *hi)
+{
+    unsigned __int128 t = (unsigned __int128)a * b + c + d;
+    *hi = (uint64_t)(t >> 64);
+    return (uint64_t)t;
+}
+#endif
+
 /* r = round(a * b / 2^384), the GLV rounding step. */
 static void mul_shift_384(uint64_t r[4], const uint64_t a[4], const uint64_t b[4])
 {
@@ -262,11 +280,7 @@ static void mul_shift_384(uint64_t r[4], const uint64_t a[4], const uint64_t b[4
     {
         uint64_t carry = 0;
         for (int j = 0; j < 4; j++)
-        {
-            unsigned __int128 t = (unsigned __int128)a[i] * b[j] + product[i + j] + carry;
-            product[i + j] = (uint64_t)t;
-            carry = (uint64_t)(t >> 64);
-        }
+            product[i + j] = mul_add_wide(a[i], b[j], product[i + j], carry, &carry);
         product[i + 4] = carry;
     }
     uint64_t round = product[5] >> 63;
@@ -311,6 +325,7 @@ static int bit_length(const uint64_t a[4])
         if (v == 0)
             continue;
         int bits = 64 * i + 1;
+        /*@ loop unroll 6; */
         for (int shift = 32; shift > 0; shift >>= 1)
         {
             if (v >> shift)
@@ -334,26 +349,29 @@ static int bit_length(const uint64_t a[4])
 static void wnaf(int8_t *digits, const uint64_t s[5], int w, int len)
 {
     const uint64_t mask = (1u << w) - 1;
-    /* Addresses as integers: the last step can go past the end of digits. */
-    uintptr_t out = (uintptr_t)digits;
-    const uintptr_t end = out + 4 * (uintptr_t)len;
-    uintptr_t reload = out + 4 * (uintptr_t)(64 - w);
+    /* Byte offsets into digits: the last step can go past its end. */
+    size_t out = 0, reload = 4 * (size_t)(64 - w);
+    const size_t end = 4 * (size_t)len;
     uint64_t carry = 0;
     uint64_t window = s[0];
+    /* For Eva, which then follows each digit's position. */
+    /*@ loop unroll 1000; */
     while (out < end)
     {
         if (out > reload)
         {
-            uintptr_t at = out;
+            size_t at = out;
             /* Keeps the address work below out of the common path. */
+#ifndef __FRAMAC__
             __asm__("" : "+r"(at));
-            int bit = (int)((at - (uintptr_t)digits) >> 2);
+#endif
+            int bit = (int)(at >> 2);
             int limb = bit >> 6;
             int offset = bit & 63;
             window = s[limb] >> offset;
             if (offset != 0 && limb < 4)
                 window |= s[limb + 1] << (64 - offset);
-            reload = out + 4 * (uintptr_t)(64 - w);
+            reload = out + 4 * (size_t)(64 - w);
         }
         if ((window & 1) == carry)
         {
@@ -362,21 +380,33 @@ static void wnaf(int8_t *digits, const uint64_t s[5], int w, int len)
             continue;
         }
         /* Keeps the digit work below from running ahead of the test above. */
+#ifndef __FRAMAC__
         __asm__("" : "+r"(window));
-        int32_t word = (int32_t)(window & mask) + (int32_t)carry;
-        carry = ((uint32_t)word >> (w - 1)) & 1;
-        *(int8_t *)out = (int8_t)(word - (int32_t)(carry << w));
+#endif
+        /* The window's low bit differs from the carry, so adding the carry only sets that bit: the window is odd. */
+        int32_t word = (int32_t)((window & mask) >> 1) * 2 + 1;
+        if (word >= 1 << (w - 1))
+        {
+            word -= 1 << w;
+            carry = 1;
+        }
+        else
+            carry = 0;
+        digits[out] = (int8_t)word;
         window >>= w;
-        out += 4 * (uintptr_t)w;
+        out += 4 * (size_t)w;
     }
 }
 
 /* acc += digit * the table's base, from the entry |digit| of the table of
  * odd multiples or of its negation, with acc's infinity tracked in *infinity. */
 static void add_term(secp256k1_point *acc, int *infinity, const secp256k1_point *positive,
-                     const secp256k1_point *negative, int digit)
+                     const secp256k1_point *negative, int digit, int entries)
 {
-    const secp256k1_point *q = digit < 0 ? &negative[-digit >> 1] : &positive[digit >> 1];
+    /* Within the tables for every wNAF digit of their window; the mask says so to an analysis, which reads the digit
+     * as a byte of a wider word. */
+    int index = ((digit < 0 ? -digit : digit) >> 1) & (entries - 1);
+    const secp256k1_point *q = digit < 0 ? &negative[index] : &positive[index];
 
     if (*infinity)
     {
@@ -491,18 +521,22 @@ int zkvm_secp256k1_ecrecover(const uint8_t *msg, const uint8_t *sig, uint8_t rec
             length = bits;
     }
     length++;
+    /* For Eva: each length on its own, as wnaf steps through digits by offset. */
+    /*@ split length; */
 
     /* Digit j of position i is byte j of digits[i], so a position where all
-     * four digits are zero costs one load. */
+     * four digits are zero costs one load. All of them zero: a reader past
+     * length reads none, but no analysis relates the two. */
     uint32_t digits[MAX_DIGITS];
-    for (int i = 0; i < length; i++)
+    for (int i = 0; i < MAX_DIGITS; i++)
         digits[i] = 0;
     wnaf((int8_t *)digits + 0, scalars[0], SECP256K1_WINDOW_G, length);
     wnaf((int8_t *)digits + 1, scalars[1], SECP256K1_WINDOW_G, length);
     wnaf((int8_t *)digits + 2, scalars[2], WINDOW_R, length);
     wnaf((int8_t *)digits + 3, scalars[3], WINDOW_R, length);
 
-    secp256k1_point acc;
+    /* Zeros under infinity, which the first term overwrites: no analysis follows which states have it set. */
+    secp256k1_point acc = {{0}, {0}};
     int infinity = 1;
     for (int i = length - 1; i >= 0; i--)
     {
@@ -512,13 +546,13 @@ int zkvm_secp256k1_ecrecover(const uint8_t *msg, const uint8_t *sig, uint8_t rec
         if (d == 0)
             continue;
         if ((int8_t)d)
-            add_term(&acc, &infinity, tables[0][0], tables[0][1], (int8_t)d);
+            add_term(&acc, &infinity, tables[0][0], tables[0][1], (int8_t)d, G_ENTRIES);
         if ((int8_t)(d >> 8))
-            add_term(&acc, &infinity, tables[1][0], tables[1][1], (int8_t)(d >> 8));
+            add_term(&acc, &infinity, tables[1][0], tables[1][1], (int8_t)(d >> 8), G_ENTRIES);
         if ((int8_t)(d >> 16))
-            add_term(&acc, &infinity, tables[2][0], tables[2][1], (int8_t)(d >> 16));
+            add_term(&acc, &infinity, tables[2][0], tables[2][1], (int8_t)(d >> 16), R_ENTRIES);
         if ((int8_t)(d >> 24))
-            add_term(&acc, &infinity, tables[3][0], tables[3][1], (int8_t)(d >> 24));
+            add_term(&acc, &infinity, tables[3][0], tables[3][1], (int8_t)(d >> 24), R_ENTRIES);
     }
 
     if (infinity)
