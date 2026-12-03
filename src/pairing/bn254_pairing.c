@@ -70,7 +70,8 @@ static int in_g2(const g2_affine *q)
 {
     g2_affine neg = {q->x, q->y};
     fp2_neg(&neg.y, &q->y);
-    g2_proj t;
+    /* Zeros under infinity, which the first digit overwrites: no analysis follows which states have it set. */
+    g2_proj t = {0};
     int infinity = 1;
     for (int i = 0; i < SIX_X2_NAF_LEN; i++)
     {
@@ -149,6 +150,8 @@ int zkvm_bn254_pairing(const uint8_t *pairs, size_t num_pairs, bool *verified)
     for (size_t i = 0; i < num_pairs; i++)
     {
         const uint8_t *pair = pairs + i * (2 * FP_BYTES + 4 * FP_BYTES);
+        /* For Eva: each batch position on its own, so that the slot written is the one read. */
+        /*@ split batch; */
         int g1 = decode_g1(&xp[batch], &yp[batch], pair);
         int g2 = decode_g2(&q[batch], pair + 2 * FP_BYTES);
         if (g1 < 0 || g2 < 0)

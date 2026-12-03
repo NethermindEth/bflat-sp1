@@ -1,0 +1,34 @@
+# The places of the sources that no entry point of verify/eva/bn254_pairing.c reaches, as "<file>: <the line, trimmed>" or
+# "<file>: function <name>"; each group says why. verify/run_eva.sh fails on any other place no entry point reaches.
+
+# The helpers of common/u256.h this source does not call: WP proves them with modexp, but for bit_length and wnaf,
+# which Eva covers with the sources that call them.
+src/common/u256.h: function add_carry
+src/common/u256.h: function add_mod
+src/common/u256.h: function bit_length
+src/common/u256.h: function copy4
+src/common/u256.h: function equal
+src/common/u256.h: function is_zero
+src/common/u256.h: function less_than
+src/common/u256.h: function load_be
+src/common/u256.h: function load_be_n
+src/common/u256.h: function mul_mod
+src/common/u256.h: function set_small
+src/common/u256.h: function store_be
+src/common/u256.h: function store_be_n
+src/common/u256.h: function sub_borrow
+src/common/u256.h: function wnaf
+
+# The helpers of pairing/tower.h this source does not call.
+src/pairing/tower.h: function fp_store
+
+# A batch of MILLER_BATCH (8) pairs before the last: nine pairs and more, where the harness takes three to keep
+# the analysis short.
+src/pairing/bn254_pairing.c: miller_loop(&f, xp, yp, q, batch);
+src/pairing/bn254_pairing.c: batch = 0;
+src/pairing/bn254_pairing.c: any = 1;
+
+# fp_op and fp_neg for a result that is the second operand alone, or the operand of a negation: no call of this
+# source makes one; tower.h serves both curves.
+src/pairing/tower.h: function fp_op
+src/pairing/tower.h: function fp_neg

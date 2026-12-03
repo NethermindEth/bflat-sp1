@@ -124,7 +124,7 @@ jobs:
   verify:
     # The ACSL contracts of the sources in verify/files.txt, proved with
     # Frama-C WP for the rv64im/lp64 target (README, Verification).
-    name: Verify (Frama-C WP)
+    name: Verify (Frama-C WP + Eva)
     runs-on: ubuntu-24.04
     env:
       # Frama-C 30.0, with Alt-Ergo, by digest.
@@ -143,6 +143,10 @@ jobs:
       # WP proves every goal.
       - name: WP proof
         run: docker run --rm -v "$PWD":/w -w /w "$FRAMAC_IMAGE" verify/run_wp.sh
+
+      # Eva reports no alarm on the harnesses of verify/eva/ and reaches every statement.
+      - name: Eva
+        run: docker run --rm -v "$PWD":/w -w /w "$FRAMAC_IMAGE" verify/run_eva.sh
 
   platform-tests:
     # platform/entry.S, the bflat entry point of the guest: _start for the

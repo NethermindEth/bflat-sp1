@@ -49,7 +49,22 @@ typedef struct
     exits \false;
 */
 void sp1_uint256_mulmod(uint64_t x[4], const mulmod_operand *operand);
+#ifdef __FRAMAC__
+/* Any other precompile, for Frama-C: x op= y on operands of n bytes, the size of what x points to (a field element,
+ * an Fp2 element or a point), with no y for a doubling. What it accepts beyond its memory (distinct x coordinates for
+ * an addition of points, canonical field elements) is not stated. */
+/*@ requires \valid((char *)x + (0 .. n - 1));
+    requires y == \null || \valid_read((char *)y + (0 .. n - 1));
+    terminates \true;
+    assigns ((char *)x)[0 .. n - 1] \from ((char *)x)[0 .. n - 1], id;
+    ensures \initialized((char *)x + (0 .. n - 1));
+    exits \false; */
+void sp1_precompile(uint64_t id, void *x, const void *y, size_t n);
+#define sp1_syscall(id, x, y) sp1_precompile((id), (x), (y), sizeof(*(x)))
+#define sp1_ecall(id, x, y) sp1_precompile((id), (void *)(x), (y), sizeof(*(x)))
+#else
 void sp1_syscall(uint64_t id, void *x, const void *y);
+#endif
 
 #else
 
@@ -380,11 +395,18 @@ static inline void wnaf(int8_t *digits, int stride, const uint64_t s[5], int w, 
         int limb = bit >> 6;
         int offset = bit & 63;
         uint64_t bits = s[limb] >> offset;
-        if (offset + now > 64)
+        /* The top limb's window never crosses it for a len of s's bit length and one more; the test says so. */
+        if (offset + now > 64 && limb < 4)
             bits |= s[limb + 1] << (64 - offset);
-        int32_t word = (int32_t)(bits & ((1u << now) - 1)) + (int32_t)carry;
-        carry = ((uint32_t)word >> (w - 1)) & 1;
-        word -= (int32_t)(carry << w);
+        /* The window's low bit differs from the carry, so adding the carry only sets that bit: the window is odd. */
+        int32_t word = (int32_t)((bits & ((1u << now) - 1)) >> 1) * 2 + 1;
+        if (word >= 1 << (w - 1))
+        {
+            word -= 1 << w;
+            carry = 1;
+        }
+        else
+            carry = 0;
         digits[stride * bit] = (int8_t)word;
         bit += now;
     }

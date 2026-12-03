@@ -151,7 +151,9 @@ static void add_term(sp1_point *acc, int *infinity, const sp1_point *table, int 
         digit = -digit;
         negate = !negate;
     }
-    const sp1_point *q = &table[digit >> 1];
+    /* Within the table for every wNAF digit; the mask says so to an analysis, which reads the digit as a byte of a
+     * wider word. */
+    const sp1_point *q = &table[(digit >> 1) & (TABLE_ENTRIES - 1)];
     if (negate)
     {
         copy4(negated.x, q->x);
@@ -161,6 +163,23 @@ static void add_term(sp1_point *acc, int *infinity, const sp1_point *table, int 
     add_point(acc, infinity, q);
 }
 
+/* a*b + c + d as two limbs: the low one returned, the high one to *hi; it cannot overflow 128 bits. */
+#ifdef __FRAMAC__
+/* Frama-C has no 128-bit integers: any limbs, which over-approximates arithmetic on unsigned integers with no
+ * undefined behaviour and no memory access of its own. */
+/*@ requires \valid(hi);
+    assigns *hi \from a, b, c, d;
+    assigns \result \from a, b, c, d; */
+uint64_t mul_add_wide(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t *hi);
+#else
+static inline uint64_t mul_add_wide(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t *hi)
+{
+    unsigned __int128 t = (unsigned __int128)a * b + c + d;
+    *hi = (uint64_t)(t >> 64);
+    return (uint64_t)t;
+}
+#endif
+
 /* r = round(a * b / 2^320), the GLV rounding step; the result fits in 192 bits. */
 static void mul_shift_320(uint64_t r[4], const uint64_t a[4], const uint64_t b[4])
 {
@@ -169,11 +188,7 @@ static void mul_shift_320(uint64_t r[4], const uint64_t a[4], const uint64_t b[4
     {
         uint64_t carry = 0;
         for (int j = 0; j < 4; j++)
-        {
-            unsigned __int128 t = (unsigned __int128)a[i] * b[j] + product[i + j] + carry;
-            product[i + j] = (uint64_t)t;
-            carry = (uint64_t)(t >> 64);
-        }
+            product[i + j] = mul_add_wide(a[i], b[j], product[i + j], carry, &carry);
         product[i + 4] = carry;
     }
     uint64_t round = product[4] >> 63;
@@ -270,11 +285,15 @@ int zkvm_bn254_g1_mul(const uint8_t *point, const uint8_t *scalar, uint8_t *resu
     if (bits > length)
         length = bits;
     length++;
+    /* The parts are below 2^127 (GLV); the test keeps digits in bounds for any. */
+    if (length > MAX_DIGITS)
+        return ZKVM_EFAIL;
 
     /* Digit j of position i is byte j of digits[i], so a position where both
-     * digits are zero costs one load. */
+     * digits are zero costs one load. All of them zero: a reader past length
+     * reads none, but no analysis relates the two. */
     uint16_t digits[MAX_DIGITS];
-    for (int i = 0; i < length; i++)
+    for (int i = 0; i < MAX_DIGITS; i++)
         digits[i] = 0;
     wnaf((int8_t *)digits + 0, 2, scalars[0], WINDOW, length);
     wnaf((int8_t *)digits + 1, 2, scalars[1], WINDOW, length);
